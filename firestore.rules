@@ -1,0 +1,78 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users/{userId}/leads
+    // Document ID: {leadId}
+    // Fields:
+    //   - id: string (required)
+    //   - companyName: string (required)
+    //   - websiteUrl: string (required)
+    //   - email: string (required)
+    //   - status: string (required)
+    //   - audit: map (optional)
+    //   - draft: string (optional)
+    //   - userId: string (required, immutable)
+    //   - createdAt: number (required, immutable)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+    
+    function uidUnchanged() {
+      return !('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid;
+    }
+    
+    function uidNotModified() {
+      return !('userId' in request.resource.data) || request.resource.data.userId == resource.data.userId;
+    }
+    
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+    
+    function isValidLead(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() < 100 &&
+             data.companyName is string && data.companyName.size() > 0 && data.companyName.size() < 200 &&
+             data.websiteUrl is string && data.websiteUrl.size() > 0 && data.websiteUrl.size() < 500 &&
+             data.email is string && data.email.size() > 0 && data.email.size() < 200 &&
+             data.status is string && data.status in ['Ready', 'Analyzing', 'Analyzed', 'Drafted', 'Sent', 'Failed', 'Error'] &&
+             data.userId is string && data.userId.size() > 0 && data.userId.size() < 100 &&
+             data.createdAt is number &&
+             (!('audit' in data) || data.audit == null || data.audit is map) &&
+             (!('draft' in data) || data.draft == null || (data.draft is string && data.draft.size() < 10000));
+    }
+
+    match /users/{userId}/leads/{leadId} {
+      // Allow public read for shareable shadow landing pages (security through unguessable leadId)
+      allow read: if true;
+      allow create: if isOwner(userId) && 
+                    hasRequiredFields(['id', 'companyName', 'websiteUrl', 'email', 'status', 'userId', 'createdAt']) &&
+                    isValidLead(request.resource.data) &&
+                    uidUnchanged();
+      allow update: if isOwner(userId) && 
+                    isValidLead(request.resource.data) &&
+                    uidNotModified() &&
+                    areImmutableFieldsUnchanged(['createdAt', 'userId']);
+      allow delete: if isOwner(userId);
+    }
+  }
+}

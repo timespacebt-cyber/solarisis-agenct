@@ -1,0 +1,27 @@
+{
+  "entities": {
+    "Lead": {
+      "title": "Lead",
+      "description": "A prospect lead for outreach",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "companyName": { "type": "string" },
+        "websiteUrl": { "type": "string" },
+        "email": { "type": "string" },
+        "status": { "type": "string", "enum": ["Ready", "Analyzing", "Drafted", "Sent", "Failed"] },
+        "audit": { "type": "object" },
+        "draft": { "type": "string" },
+        "userId": { "type": "string", "description": "The ID of the user who owns this lead" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "companyName", "websiteUrl", "email", "status", "userId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/leads/{leadId}": {
+      "schema": "Lead",
+      "description": "Leads owned by a specific user"
+    }
+  }
+}

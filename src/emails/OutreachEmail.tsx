@@ -21,7 +21,10 @@ interface OutreachEmailProps {
   industry: string;
   leaks: Leak[];
   leadId: string;
+  userId: string;
+  origin: string;
   businessName: string;
+  estimatedLostRevenue?: number;
 }
 
 export const OutreachEmail = ({
@@ -30,7 +33,10 @@ export const OutreachEmail = ({
   industry = "industry",
   leaks = [],
   leadId = "demo",
+  userId = "demo",
+  origin = "https://solarsis-agency-app.netlify.app",
   businessName = "your business",
+  estimatedLostRevenue,
 }: OutreachEmailProps) => {
   return (
     <Html>
@@ -51,6 +57,9 @@ export const OutreachEmail = ({
             
             <Text style={paragraphStyle}>
               To be blunt: Your current digital storefront has <span style={{ color: "#ff4d4d" }}>critical conversion leaks</span> that are likely causing potential {industry} leads to bounce within the first 3 seconds.
+              {estimatedLostRevenue && (
+                <span> Based on our analysis of your industry and traffic, we estimate this is costing you around <strong style={{ color: "#ff4d4d" }}>${estimatedLostRevenue.toLocaleString()}/mo</strong> in lost revenue.</span>
+              )}
             </Text>
 
             {leaks.map((leak, index) => (
@@ -66,7 +75,7 @@ export const OutreachEmail = ({
               I’ve already built a <strong style={strongStyle}>vibe-coded demo</strong> showing how we can patch these leaks and integrate an AI receptionist to capture leads 24/7. It looks like a premium upgrade compared to what you have now.
             </Text>
             
-            <Link href={`https://solarsis-agency-app.netlify.app/demo/${leadId}`} style={ctaButtonStyle}>
+            <Link href={`${origin}/audit/${userId}/${leadId}`} target="_blank" style={ctaButtonStyle}>
               View Your Custom Demo
             </Link>
             

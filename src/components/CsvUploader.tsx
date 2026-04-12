@@ -3,7 +3,7 @@ import { useDropzone } from "react-dropzone";
 import { UploadCloud, Loader2 } from "lucide-react";
 import { cn } from "../lib/utils";
 
-export function CsvUploader({ onUploadSuccess }: { onUploadSuccess: (leads: any[]) => void }) {
+export function CsvUploader({ onUploadSuccess, userId }: { onUploadSuccess: (leads: any[]) => void, userId: string }) {
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -16,6 +16,7 @@ export function CsvUploader({ onUploadSuccess }: { onUploadSuccess: (leads: any[
 
     const formData = new FormData();
     formData.append("file", file);
+    formData.append("userId", userId);
 
     try {
       const response = await fetch("/api/upload", {

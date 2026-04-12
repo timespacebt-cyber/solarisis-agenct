@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Loader2, Send, Search, CheckCircle2, AlertCircle } from "lucide-react";
+import { Loader2, Send, Search, CheckCircle2, AlertCircle, Phone } from "lucide-react";
 import { cn } from "../lib/utils";
 
-export function LeadsTable({ leads, onAnalyze, onSend }: { leads: any[], onAnalyze: (id: string) => void, onSend: (id: string) => void }) {
+export function LeadsTable({ leads, onAnalyze, onSend, onGeneratePrompt }: { leads: any[], onAnalyze: (id: string) => void, onSend: (id: string, stage?: number) => void, onGeneratePrompt: (lead: any) => void }) {
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [sendingId, setSendingId] = useState<string | null>(null);
 
@@ -12,9 +12,9 @@ export function LeadsTable({ leads, onAnalyze, onSend }: { leads: any[], onAnaly
     setAnalyzingId(null);
   };
 
-  const handleSend = async (id: string) => {
+  const handleSend = async (id: string, stage: number = 0) => {
     setSendingId(id);
-    await onSend(id);
+    await onSend(id, stage);
     setSendingId(null);
   };
 
@@ -78,9 +78,49 @@ export function LeadsTable({ leads, onAnalyze, onSend }: { leads: any[], onAnaly
                     </button>
                   )}
                   {lead.status === "Sent" && (
-                    <span className="inline-flex items-center gap-2 px-4 py-2 text-green-400 font-medium">
-                      <CheckCircle2 className="w-4 h-4" /> Delivered
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 px-2 py-1 text-green-400 font-medium text-sm">
+                        <CheckCircle2 className="w-4 h-4" /> Delivered
+                      </span>
+                      
+                      {(!lead.followUpStage || lead.followUpStage === 0) && (
+                        <button
+                          onClick={() => handleSend(lead.id, 1)}
+                          disabled={sendingId === lead.id}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/40 text-blue-400 transition-all text-sm border border-blue-500/30"
+                          title="Send Day 3 Follow-up"
+                        >
+                          {sendingId === lead.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                          Bump (Day 3)
+                        </button>
+                      )}
+
+                      {lead.followUpStage === 1 && (
+                        <button
+                          onClick={() => handleSend(lead.id, 2)}
+                          disabled={sendingId === lead.id}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-600/20 hover:bg-purple-600/40 text-purple-400 transition-all text-sm border border-purple-500/30"
+                          title="Send Day 7 Final Check"
+                        >
+                          {sendingId === lead.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                          Final (Day 7)
+                        </button>
+                      )}
+
+                      {lead.followUpStage === 2 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 text-gray-400 text-sm">
+                          Sequence Complete
+                        </span>
+                      )}
+
+                      <button
+                        onClick={() => onGeneratePrompt(lead)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 transition-all border border-white/10 text-sm ml-1"
+                        title="Generate Call Script Prompt"
+                      >
+                        <Phone className="w-3 h-3" /> Script
+                      </button>
+                    </div>
                   )}
                 </td>
               </tr>

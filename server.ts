@@ -8,7 +8,8 @@ import Groq from "groq-sdk";
 import { Resend } from "resend";
 import { createServer as createViteServer } from "vite";
 import path from "path";
-import { spawn } from "child_process";
+import fs from "fs";
+import nodemailer from "nodemailer";
 
 const app = express();
 const PORT = 3000;
@@ -29,69 +30,91 @@ function getResend() {
   return resend;
 }
 
-// In-memory store for leads (replace with Firestore in a real app)
-let leads: any[] = [];
-
-app.post("/api/upload", upload.single("file"), (req, res) => {
+app.post("/api/upload", upload.single("file"), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: "No file uploaded" });
+  }
+  
+  const userId = req.body.userId;
+  if (!userId) {
+    return res.status(400).json({ error: "User ID is required" });
   }
 
   try {
     const records = parse(req.file.buffer, {
       columns: true,
       skip_empty_lines: true,
+      bom: true,
+      trim: true,
     });
 
-    const newLeads = records.map((record: any, index: number) => ({
-      id: Date.now().toString() + index,
-      companyName: record["Company Name"] || record["company"] || "Unknown",
-      websiteUrl: record["Website URL"] || record["website"] || "",
-      email: record["Email"] || record["email"] || "",
-      status: "Ready",
-      audit: null,
-      draft: null,
-    }));
+    const newLeads = [];
+    for (let i = 0; i < records.length; i++) {
+      const record = records[i];
+      
+      // Normalize keys to lowercase and trim spaces for robust matching
+      const normalizedRecord: Record<string, string> = {};
+      for (const key in record) {
+        normalizedRecord[key.toLowerCase().trim()] = record[key];
+      }
 
-    leads = [...leads, ...newLeads];
-    res.json({ leads });
+      const websiteUrl = normalizedRecord["website url"] || normalizedRecord["website"] || normalizedRecord["url"] || "";
+      const email = normalizedRecord["email"] || "";
+      const companyName = normalizedRecord["company name"] || normalizedRecord["company"] || normalizedRecord["name"] || "Unknown";
+      
+      if (!websiteUrl || !email) continue; // Skip invalid rows
+
+      const leadId = Date.now().toString() + i;
+      const newLead = {
+        id: leadId,
+        companyName,
+        websiteUrl,
+        email,
+        status: "Ready",
+        audit: null,
+        draft: null,
+        userId: userId,
+        createdAt: Date.now()
+      };
+      
+      newLeads.push(newLead);
+    }
+
+    res.json({ leads: newLeads });
   } catch (error) {
     console.error("CSV parsing error:", error);
     res.status(500).json({ error: "Failed to parse CSV" });
   }
 });
 
-app.post("/api/lead", (req, res) => {
-  const { websiteUrl, email, companyName } = req.body;
+app.post("/api/lead", async (req, res) => {
+  const { websiteUrl, email, companyName, userId } = req.body;
   
-  if (!websiteUrl || !email) {
-    return res.status(400).json({ error: "Website URL and Email are required" });
+  if (!websiteUrl || !email || !userId) {
+    return res.status(400).json({ error: "Website URL, Email, and User ID are required" });
   }
 
+  const leadId = Date.now().toString() + Math.floor(Math.random() * 1000);
   const newLead = {
-    id: Date.now().toString() + Math.floor(Math.random() * 1000),
+    id: leadId,
     companyName: companyName || websiteUrl.replace(/^https?:\/\//, '').split('/')[0],
     websiteUrl,
     email,
     status: "Ready",
     audit: null,
     draft: null,
+    userId,
+    createdAt: Date.now()
   };
 
-  leads.push(newLead);
   res.json({ lead: newLead });
 });
 
-app.get("/api/leads", (req, res) => {
-  res.json({ leads });
-});
-
 app.post("/api/analyze", async (req, res) => {
-  const { leadId, provider = "gemini" } = req.body;
-  const lead = leads.find((l) => l.id === leadId);
-
+  const { lead, provider = "gemini" } = req.body;
+  
   if (!lead) {
-    return res.status(404).json({ error: "Lead not found. The server may have restarted. Please re-upload your CSV." });
+    return res.status(400).json({ error: "Lead data is required" });
   }
 
   if (!lead.websiteUrl) {
@@ -148,10 +171,27 @@ app.post("/api/analyze", async (req, res) => {
       .slice(0, 5)
       .join(" "); // Limit to first 5 paragraphs
 
+    // 1.5. The X-Ray: Google PageSpeed Insights
+    let pageSpeedScore: number | null = null;
+    try {
+      const targetUrl = lead.websiteUrl.startsWith("http") ? lead.websiteUrl : `https://${lead.websiteUrl}`;
+      const psResponse = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=${encodeURIComponent(targetUrl)}&strategy=mobile`);
+      if (psResponse.ok) {
+        const psData = await psResponse.json();
+        const score = psData.lighthouseResult?.categories?.performance?.score;
+        if (score !== undefined) {
+          pageSpeedScore = Math.round(score * 100);
+        }
+      }
+    } catch (psError) {
+      console.error("PageSpeed error:", psError);
+    }
+
     const scrapedContent = `
       H1s: ${h1s}
       Meta Description: ${metaDesc}
       Content: ${paragraphs}
+      Mobile PageSpeed Score: ${pageSpeedScore !== null ? pageSpeedScore + '/100' : 'Unknown'}
     `;
 
     // 2. The Brutal Audit (The Brain): Analyze content
@@ -167,9 +207,12 @@ app.post("/api/analyze", async (req, res) => {
         You are the Lead Systems Architect and Senior Full-Stack Developer for Solarsis, an AI-first digital agency.
         Analyze the following website content for a company named "${lead.companyName}".
         
-        Find 3 specific "Revenue Bottlenecks" based on their website copy.
+        Find 3 specific "Revenue Bottlenecks" based on their website copy and performance.
+        Also, estimate their monthly lost revenue based on their industry and size.
         
         Tone: Brutally honest, high-end, conversion-focused.
+        
+        CRITICAL INSTRUCTION: If the "Mobile PageSpeed Score" is below 80, you MUST make one of the 3 leaks about their slow mobile load time, citing that Amazon found every 1 second of delay costs 7% in conversions.
         
         Website Content:
         ${scrapedContent}
@@ -177,6 +220,7 @@ app.post("/api/analyze", async (req, res) => {
         You MUST output your response in JSON format matching this exact schema:
         {
           "industry": "Guessed industry of the company (e.g., 'real estate', 'SaaS', 'ecommerce')",
+          "estimatedLostRevenue": 14000,
           "leaks": [
             {
               "title": "Short title of the leak, including the specific issue and revenue impact",
@@ -206,7 +250,8 @@ app.post("/api/analyze", async (req, res) => {
       res.json({ 
         requiresFrontendAnalysis: true, 
         scrapedContent,
-        companyName: lead.companyName
+        companyName: lead.companyName,
+        pageSpeedScore
       });
     }
   } catch (error) {
@@ -218,31 +263,17 @@ app.post("/api/analyze", async (req, res) => {
   }
 });
 
-app.post("/api/update-lead", (req, res) => {
-  const { leadId, auditData } = req.body;
-  const lead = leads.find((l) => l.id === leadId);
-
-  if (!lead) {
-    return res.status(404).json({ error: "Lead not found. The server may have restarted. Please re-upload your CSV." });
-  }
-
-  lead.status = "Analyzed";
-  lead.audit = auditData;
-  lead.draft = "Draft generated via template";
-
-  res.json({ lead });
-});
-
 import { render } from "@react-email/render";
 import { OutreachEmail } from "./src/emails/OutreachEmail.js";
+import { FollowUp1Email } from "./src/emails/FollowUp1Email.js";
+import { FollowUp2Email } from "./src/emails/FollowUp2Email.js";
 import React from "react";
 
 app.post("/api/preview", async (req, res) => {
-  const { leadId } = req.body;
-  const lead = leads.find((l) => l.id === leadId);
-
+  const { lead, userId, origin, followUpStage } = req.body;
+  
   if (!lead) {
-    return res.status(404).json({ error: "Lead not found. The server may have restarted. Please re-upload your CSV." });
+    return res.status(400).json({ error: "Lead data is required" });
   }
 
   if (!lead.email || !lead.draft) {
@@ -250,20 +281,51 @@ app.post("/api/preview", async (req, res) => {
   }
 
   try {
-    const htmlContent = await render(
-      React.createElement(OutreachEmail, {
+    let emailComponent;
+    let subject;
+
+    if (followUpStage === 1) {
+      emailComponent = React.createElement(FollowUp1Email, {
+        contactName: lead.companyName,
+        businessUrl: lead.websiteUrl,
+        leadId: lead.id,
+        userId: userId || lead.userId || "demo",
+        origin: origin || "https://solarsis-agency-app.netlify.app",
+        businessName: lead.companyName,
+      });
+      subject = `Quick question about ${lead.companyName}`;
+    } else if (followUpStage === 2) {
+      emailComponent = React.createElement(FollowUp2Email, {
+        contactName: lead.companyName,
+        businessUrl: lead.websiteUrl,
+        leadId: lead.id,
+        userId: userId || lead.userId || "demo",
+        origin: origin || "https://solarsis-agency-app.netlify.app",
+        businessName: lead.companyName,
+      });
+      subject = `Closing the loop on ${lead.companyName}`;
+    } else {
+      emailComponent = React.createElement(OutreachEmail, {
         contactName: lead.companyName,
         businessUrl: lead.websiteUrl,
         industry: lead.audit?.industry || "industry",
         leaks: lead.audit?.leaks || [],
         leadId: lead.id,
+        userId: userId || lead.userId || "demo",
+        origin: origin || "https://solarsis-agency-app.netlify.app",
         businessName: lead.companyName,
-      })
-    );
+        estimatedLostRevenue: lead.audit?.estimatedLostRevenue,
+      });
+      subject = lead.audit?.estimatedLostRevenue 
+        ? `Is ${lead.companyName} losing $${lead.audit.estimatedLostRevenue.toLocaleString()}/mo from this checkout leak?`
+        : `Critical conversion leaks found on ${lead.websiteUrl}`;
+    }
+
+    const htmlContent = await render(emailComponent);
 
     res.json({
       html: htmlContent,
-      subject: `Critical conversion leaks found on ${lead.websiteUrl}`,
+      subject,
       to: lead.email,
     });
   } catch (error) {
@@ -273,11 +335,10 @@ app.post("/api/preview", async (req, res) => {
 });
 
 app.post("/api/send", async (req, res) => {
-  const { leadId } = req.body;
-  const lead = leads.find((l) => l.id === leadId);
-
+  const { lead, userId, origin, followUpStage } = req.body;
+  
   if (!lead) {
-    return res.status(404).json({ error: "Lead not found. The server may have restarted. Please re-upload your CSV." });
+    return res.status(400).json({ error: "Lead data is required" });
   }
 
   if (!lead.email || !lead.draft) {
@@ -285,74 +346,153 @@ app.post("/api/send", async (req, res) => {
   }
 
   try {
-    const htmlContent = await render(
-      React.createElement(OutreachEmail, {
+    let emailComponent;
+    let subject;
+
+    if (followUpStage === 1) {
+      emailComponent = React.createElement(FollowUp1Email, {
+        contactName: lead.companyName,
+        businessUrl: lead.websiteUrl,
+        leadId: lead.id,
+        userId: userId || lead.userId || "demo",
+        origin: origin || "https://solarsis-agency-app.netlify.app",
+        businessName: lead.companyName,
+      });
+      subject = `Quick question about ${lead.companyName}`;
+    } else if (followUpStage === 2) {
+      emailComponent = React.createElement(FollowUp2Email, {
+        contactName: lead.companyName,
+        businessUrl: lead.websiteUrl,
+        leadId: lead.id,
+        userId: userId || lead.userId || "demo",
+        origin: origin || "https://solarsis-agency-app.netlify.app",
+        businessName: lead.companyName,
+      });
+      subject = `Closing the loop on ${lead.companyName}`;
+    } else {
+      emailComponent = React.createElement(OutreachEmail, {
         contactName: lead.companyName,
         businessUrl: lead.websiteUrl,
         industry: lead.audit?.industry || "industry",
         leaks: lead.audit?.leaks || [],
         leadId: lead.id,
+        userId: userId || lead.userId || "demo",
+        origin: origin || "https://solarsis-agency-app.netlify.app",
         businessName: lead.companyName,
-      })
-    );
+        estimatedLostRevenue: lead.audit?.estimatedLostRevenue,
+      });
+      subject = lead.audit?.estimatedLostRevenue 
+        ? `Is ${lead.companyName} losing $${lead.audit.estimatedLostRevenue.toLocaleString()}/mo from this checkout leak?`
+        : `Critical conversion leaks found on ${lead.websiteUrl}`;
+    }
 
-    const subject = `Critical conversion leaks found on ${lead.websiteUrl}`;
+    const htmlContent = await render(emailComponent);
 
-    // Call Python script to send email
-    const pythonProcess = spawn("python3", ["send_email.py"]);
-    
-    let outputData = "";
-    let errorData = "";
+    const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
+    const smtpPort = parseInt(process.env.SMTP_PORT || "465");
+    const smtpUser = process.env.SMTP_USER;
+    const smtpPass = process.env.SMTP_PASS;
 
-    pythonProcess.stdout.on("data", (data) => {
-      outputData += data.toString();
+    if (!smtpUser || !smtpPass) {
+      return res.status(500).json({ error: "SMTP_USER or SMTP_PASS environment variables are not set" });
+    }
+
+    const transporter = nodemailer.createTransport({
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465, // true for 465, false for other ports
+      auth: {
+        user: smtpUser,
+        pass: smtpPass,
+      },
     });
 
-    pythonProcess.stderr.on("data", (data) => {
-      errorData += data.toString();
-    });
-
-    pythonProcess.stdin.write(JSON.stringify({
-      to: lead.email,
-      subject: subject,
-      html: htmlContent
-    }));
-    pythonProcess.stdin.end();
-
-    pythonProcess.on("close", (code) => {
-      if (code !== 0) {
-        console.error("Python script error output:", errorData);
-        console.error("Python script stdout:", outputData);
-        
-        let errorMessage = errorData || "Unknown Python error";
-        try {
-          const parsed = JSON.parse(outputData);
-          if (parsed.error) errorMessage = parsed.error;
-        } catch (e) {
-          if (outputData) errorMessage = outputData;
-        }
-        
-        return res.status(500).json({ error: `Email Error: ${errorMessage}` });
-      }
+    try {
+      await transporter.sendMail({
+        from: smtpUser,
+        to: lead.email,
+        subject: subject,
+        html: htmlContent,
+      });
       
-      try {
-        const result = JSON.parse(outputData);
-        if (result.error) {
-          console.error("Python script returned error:", result.error);
-          return res.status(500).json({ error: result.error });
-        }
-        
-        lead.status = "Sent";
-        res.json({ success: true, lead });
-      } catch (e) {
-        console.error("Failed to parse Python output:", outputData);
-        res.status(500).json({ error: "Invalid response from Python script" });
-      }
-    });
+      lead.status = "Sent";
+      if (followUpStage === 1) lead.followUpStage = 1;
+      if (followUpStage === 2) lead.followUpStage = 2;
+      
+      res.json({ success: true, lead });
+    } catch (sendError) {
+      console.error("Nodemailer error:", sendError);
+      return res.status(500).json({ error: `Email Error: ${sendError instanceof Error ? sendError.message : String(sendError)}` });
+    }
 
   } catch (error) {
     console.error("Email sending error:", error);
     res.status(500).json({ error: "Failed to process email sending request" });
+  }
+});
+
+app.post("/api/notify-booking", async (req, res) => {
+  const { lead } = req.body;
+  
+  if (!lead) {
+    return res.status(400).json({ error: "Lead data is required" });
+  }
+
+  const smtpHost = process.env.SMTP_HOST || "smtp.gmail.com";
+  const smtpPort = parseInt(process.env.SMTP_PORT || "465");
+  const smtpUser = process.env.SMTP_USER;
+  const smtpPass = process.env.SMTP_PASS;
+
+  if (!smtpUser || !smtpPass) {
+    return res.status(500).json({ error: "SMTP_USER or SMTP_PASS environment variables are not set" });
+  }
+
+  const prompt = `Act as an elite high-ticket sales closer for an AI automation agency called Solarsis. I am about to get on a discovery call with a prospect. 
+
+Company: ${lead.companyName}
+Website: ${lead.websiteUrl}
+Industry: ${lead.audit?.industry || 'Unknown'}
+Estimated Monthly Revenue Leak: $${lead.audit?.estimatedLostRevenue?.toLocaleString() || 'Unknown'}
+
+Our AI audit found the following critical conversion bottlenecks on their website:
+${lead.audit?.leaks?.map((l: any, i: number) => `${i+1}. ${l.title} - Fix: ${l.fix}`)?.join('\n') || 'No specific leaks found.'}
+
+Write a punchy, conversational, and authoritative cold-call/discovery-call script. Focus on the pain of the lost revenue and position our AI receptionist and funnel fixes as the ultimate solution. Include objection handling for "we already have a website" and "we don't have budget".`;
+
+  const htmlContent = `
+    <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+      <h2 style="color: #ff4d4d;">🚨 Hot Lead Alert: ${lead.companyName} clicked "Book Strategy Call"!</h2>
+      <p><strong>Website:</strong> <a href="${lead.websiteUrl}">${lead.websiteUrl}</a></p>
+      <p><strong>Email:</strong> ${lead.email}</p>
+      <hr style="border: 1px solid #eee; margin: 20px 0;" />
+      <h3>🤖 Your Custom AI Prompt</h3>
+      <p>Copy and paste the prompt below into ChatGPT, Claude, or Gemini to generate your perfect calling script before you reach out:</p>
+      <div style="background: #f4f4f4; padding: 15px; border-radius: 5px; font-family: monospace; white-space: pre-wrap; font-size: 14px; border: 1px solid #ddd; color: #333;">${prompt}</div>
+    </div>
+  `;
+
+  const transporter = nodemailer.createTransport({
+    host: smtpHost,
+    port: smtpPort,
+    secure: smtpPort === 465,
+    auth: {
+      user: smtpUser,
+      pass: smtpPass,
+    },
+  });
+
+  try {
+    await transporter.sendMail({
+      from: smtpUser,
+      to: smtpUser, // Send to the agency owner themselves
+      subject: `🚨 HOT LEAD: ${lead.companyName} wants a strategy call!`,
+      html: htmlContent,
+    });
+    
+    res.json({ success: true });
+  } catch (sendError) {
+    console.error("Notification email error:", sendError);
+    return res.status(500).json({ error: `Email Error: ${sendError instanceof Error ? sendError.message : String(sendError)}` });
   }
 });
 
@@ -364,6 +504,21 @@ async function startServer() {
       appType: "spa",
     });
     app.use(vite.middlewares);
+
+    // Explicit SPA fallback for development
+    app.use('*', async (req, res, next) => {
+      const url = req.originalUrl;
+      if (url.startsWith('/api/')) return next();
+      
+      try {
+        let template = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+        template = await vite.transformIndexHtml(url, template);
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(template);
+      } catch (e) {
+        vite.ssrFixStacktrace(e as Error);
+        next(e);
+      }
+    });
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));

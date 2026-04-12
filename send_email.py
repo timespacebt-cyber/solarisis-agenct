@@ -20,7 +20,7 @@ def send_email():
         
         # Get SMTP configuration from environment variables
         smtp_host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-        smtp_port = int(os.environ.get("SMTP_PORT", 587))
+        smtp_port = int(os.environ.get("SMTP_PORT", 465))
         smtp_user = os.environ.get("SMTP_USER")
         smtp_pass = os.environ.get("SMTP_PASS")
         
@@ -39,8 +39,7 @@ def send_email():
         msg.attach(part)
         
         # Connect to SMTP server and send
-        server = smtplib.SMTP(smtp_host, smtp_port)
-        server.starttls()
+        server = smtplib.SMTP_SSL(smtp_host, smtp_port)
         server.login(smtp_user, smtp_pass)
         server.sendmail(smtp_user, to_email, msg.as_string())
         server.quit()

@@ -1,8 +1,8 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { MessageSquare, X, Send } from "lucide-react";
 import { toast } from "sonner";
 
-export function ManualLeadForm({ onLeadAdded }: { onLeadAdded: (lead: any) => void }) {
+export function ManualLeadForm({ onLeadAdded, userId }: { onLeadAdded: (lead: any) => void, userId: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const [website, setWebsite] = useState("");
   const [email, setEmail] = useState("");
@@ -17,7 +17,7 @@ export function ManualLeadForm({ onLeadAdded }: { onLeadAdded: (lead: any) => vo
       const res = await fetch("/api/lead", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ websiteUrl: website, email }),
+        body: JSON.stringify({ websiteUrl: website, email, userId }),
       });
       const data = await res.json();
       if (res.ok) {
